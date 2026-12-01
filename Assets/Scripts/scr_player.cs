@@ -1,0 +1,343 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using Unity.VisualScripting;
+using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.InputSystem;
+
+[RequireComponent(typeof(Rigidbody2D))]
+public class scr_player : MonoBehaviour
+{
+    [SerializeField] public bool DEBUG; 
+    //Input actions
+    public InputActionAsset Actions;
+    private InputAction Move;
+    private InputAction Jump;
+    private InputAction Interact;
+
+    //Refs to other objects
+    public GameObject cameraObject;
+
+    //Components
+    public Rigidbody2D rigidbody;
+    private CapsuleCollider2D collider;
+
+    //Movement
+    //Vector2 newPosition;
+    float currentVelocity;
+    //Values to change
+    [SerializeField] float minAcceleration = 1f;
+    [SerializeField] float maxAcceleration = 3f;
+    [SerializeField] float walkAcceleration = 10f;
+
+    [SerializeField] float maxSpeed = 6f;
+    [SerializeField] float baseSprintSpeed = 4f;
+
+
+    [SerializeField] float jumpAmount = 4f;
+    [SerializeField] float minFriction = 1f;
+    [SerializeField] float maxFriction = 3f;
+
+    [SerializeField] float airFriction = 0.5f;
+
+    [SerializeField] float distanceFromGround = 1f;
+    [SerializeField] float jumpForce = 1.5f;
+
+    [SerializeField] float turningModifier = 4f;
+    [SerializeField] float overMaxSpeedModifier = 8f;
+
+    //Mode
+    //Jogging is the same as sprinting, except you go a bit faster
+    public enum Mode
+    {
+        Idle, Walking, Sprinting
+    }
+    public Mode mode = Mode.Walking;
+
+    [SerializeField] float walkSpeed = 1f;
+
+    //Dashing
+    [SerializeField] float dashWindow; //Time in seconds the player has after pressing down on a key to press it again and repeat the process
+    float dashKey;
+    bool canDash = false;
+        bool dashStarted = false;
+    bool turning = false;
+
+
+
+
+
+    //Jumping
+    bool jump = false;
+    bool jumpHeld = false;
+    [SerializeField] private float fallLongMult = 0.85f;
+    [SerializeField] private float fallShortMult = 1.55f;
+    public LayerMask groundLayer;
+
+
+    //Inputs
+    Vector2 controlMoving;
+    //Animations
+    Animator animator;
+    SpriteRenderer sprite;
+    [SerializeField] List<RuntimeAnimatorController> animation = new List<RuntimeAnimatorController>();
+
+
+    // Start is called once before the first execution of Update after the MonoBehaviour is created
+    void Start()
+    {
+        Actions.Enable();
+
+        //Assign inputactions
+        Move = Actions.FindAction("Movement");
+        Jump = Actions.FindAction("Jump");
+        Interact = Actions.FindAction("Interact");
+
+
+        //Assign components
+        rigidbody = GetComponent<Rigidbody2D>();
+        collider = GetComponent<CapsuleCollider2D>();
+        animator = GetComponent<Animator>();
+        sprite = GetComponent<SpriteRenderer>();
+
+    }
+
+    // Update is called once per frame
+    void Update()
+    {
+        CameraControls();
+        GatherInputs();
+        //UpdateAnimation();
+    }
+
+    void FixedUpdate()
+    {
+        Movement();
+    }
+
+    private void CameraControls()
+    {
+
+        Vector3 playerPosition = transform.position;
+        Vector3 cameraPosition = cameraObject.transform.position;
+
+        cameraObject.transform.position = new Vector3(
+            playerPosition.x,
+            playerPosition.y,
+            cameraPosition.z
+        );
+
+    }
+
+    private void GatherInputs()
+    {
+        //Left right stuff
+        controlMoving = Move.ReadValue<Vector2>();
+
+        if (Move.WasPressedThisFrame())
+        {
+            /*timeWalking = 0;
+            if (Math.Abs(controlMoving.x) < 0.1f)
+            {
+                mode = Mode.Walking;
+            }
+            */
+            if (mode == Mode.Idle) {mode = Mode.Walking;}
+
+            //Dash
+            if (canDash && (dashKey == controlMoving.x))
+            {
+                //Check we're grounded for a dash
+                if (IsGrounded())
+                {
+                    canDash = false;
+                    dashStarted = true;
+                    mode = Mode.Sprinting;
+                }
+            }
+            else
+            {
+                canDash = true;
+                dashKey = controlMoving.x;
+                Invoke(nameof(EndDashWindow), dashWindow);
+            }
+        }
+
+
+        //Jump stuff
+        if (Jump.WasPressedThisFrame()) {
+            bool grounded = IsGrounded();
+            jump = grounded && Jump.WasPressedThisFrame();
+            jumpHeld = true;
+        }
+
+        if (jumpHeld)
+        {
+            if (Jump.WasReleasedThisFrame())
+            {
+                jumpHeld = false;
+            }
+        }
+
+
+    }
+
+    private void EndDashWindow()
+    {
+        canDash = false;
+    } 
+
+    private void Movement()
+    {
+
+        if (Mathf.Abs(controlMoving.x) < 0.1f)
+        {
+            //currentVelocity = Mathf.Round(Mathf.Lerp(rigidbody.linearVelocityX, 0f, friction * Time.deltaTime) * 100) / 100;
+
+            if (Mathf.Abs(currentVelocity) > 0)
+            {
+                //Friction equal to
+                float frictionTemp;
+                frictionTemp = Mathf.Lerp(minFriction, maxFriction * 3, Math.Abs(currentVelocity)/maxSpeed);
+
+                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, 0f, frictionTemp * Time.fixedDeltaTime);
+
+                // Stop tiny residual velocities
+                if (Mathf.Abs(currentVelocity) < 0.05f)
+                {
+                    currentVelocity = 0f;
+                    mode = Mode.Idle;
+                }
+                else if (Mathf.Abs(currentVelocity) < walkSpeed)
+                {
+                    mode = Mode.Walking;
+                }
+            }
+
+        }
+        else
+        {
+            //Update how long we've held a key for
+            //timeWalking += Time.fixedDeltaTime;
+
+            switch (mode)
+            {
+                case Mode.Walking:
+                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, Math.Sign(controlMoving.x) * walkSpeed, walkAcceleration * Time.fixedDeltaTime);
+                break;
+                case Mode.Sprinting:
+                if (dashStarted) {rigidbody.linearVelocityX = Math.Sign(controlMoving.x) * baseSprintSpeed; dashStarted = false;}
+
+                //Set up acceleration
+                float accelerationTemp;
+                accelerationTemp = Mathf.Lerp(maxAcceleration, minAcceleration, Math.Abs(currentVelocity)/maxSpeed);
+
+                //If turning around, make acceleration higher
+                if (Mathf.Sign(currentVelocity) != Mathf.Sign(controlMoving.x))
+                {
+                    accelerationTemp *= turningModifier; 
+                    turning = true;  
+                }
+                else
+                {
+                    if (turning)
+                    {
+                        rigidbody.linearVelocityX = baseSprintSpeed * controlMoving.x;    
+                    }
+
+                    turning = false;       
+                }
+
+                //If character is above maxspeed and not in the air, make acceleration much higher to move them back towards the maxSpeed
+                if ((Math.Abs(currentVelocity) > maxSpeed) && (rigidbody.linearVelocityY == 0))
+                    {
+                        accelerationTemp *= overMaxSpeedModifier;
+                    }
+
+                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, Math.Sign(controlMoving.x) * maxSpeed, accelerationTemp * Time.fixedDeltaTime);
+                break;
+            }
+        }
+
+    
+        if (jump)
+        {
+            rigidbody.linearVelocityY = jumpAmount;
+            jump = false;
+
+            //Add some speed too if we are sprinting 
+            if (mode == Mode.Sprinting)
+            {
+                currentVelocity *= jumpForce;
+
+            }
+        }
+
+        // Jumping High...
+        if (jumpHeld && rigidbody.linearVelocityY > 0)
+        {
+            rigidbody.linearVelocityY += Physics2D.gravity.y * (fallLongMult - 1) * Time.fixedDeltaTime;
+        }
+        // Jumping Low...
+        else if (!jumpHeld && rigidbody.linearVelocityY > 0)
+        {
+            rigidbody.linearVelocityY += Physics2D.gravity.y * (fallShortMult - 1) * Time.fixedDeltaTime;
+        }
+        
+        //Apply speed
+        rigidbody.linearVelocityX = currentVelocity;
+    }
+
+    bool IsGrounded() {
+        float halfColliderTransform = collider.size.x/2;
+        return Physics2D.Raycast(transform.position + new Vector3(halfColliderTransform,0), Vector2.down, distanceFromGround, groundLayer) || 
+        Physics2D.Raycast(transform.position - new Vector3(halfColliderTransform, 0), Vector2.down, distanceFromGround, groundLayer);
+    }
+
+    //This whole function is very inefficent, possibly change with time
+    private void UpdateAnimation()
+    {
+        //Running and all
+        if (controlMoving.x > 0.1f)
+        {
+            sprite.flipX = true;
+        }
+        else if (controlMoving.x < 0.1f)
+        {
+            sprite.flipX = true;
+        }
+
+        if (Math.Abs(currentVelocity) > 0)
+        {
+            switch (mode)
+            {
+                case Mode.Walking:
+                    animator.runtimeAnimatorController = animation[1];
+
+                break;
+                case Mode.Sprinting:
+                    animator.runtimeAnimatorController = animation[2];
+                break;
+            }
+        }
+        else
+        {
+            animator.runtimeAnimatorController = animation[0];
+        }
+
+        if (Math.Abs(rigidbody.linearVelocityY) > 0)
+        {
+            if (rigidbody.linearVelocityY > 0)
+            {
+                animator.runtimeAnimatorController = animation[3];
+            }
+            else
+            {
+                animator.runtimeAnimatorController = animation[4];
+            }
+        }
+
+    }
+
+}
