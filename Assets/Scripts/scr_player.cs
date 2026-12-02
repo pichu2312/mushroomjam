@@ -1,10 +1,18 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Numerics;
+using Unity.VectorGraphics;
 using Unity.VisualScripting;
 using UnityEngine;
 using UnityEngine.Animations;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+using Scene = UnityEngine.SceneManagement.Scene;
+using Vector3 = UnityEngine.Vector3;
+using Vector2 = UnityEngine.Vector2;
+
 
 [RequireComponent(typeof(Rigidbody2D))]
 public class scr_player : MonoBehaviour
@@ -26,6 +34,10 @@ public class scr_player : MonoBehaviour
     //Movement
     //Vector2 newPosition;
     float currentVelocity;
+    [SerializeField] float cameraSpeed = 1f;
+    [SerializeField] float maxCameraPush = 2f;
+
+
     //Values to change
     [SerializeField] float minAcceleration = 1f;
     [SerializeField] float maxAcceleration = 3f;
@@ -55,6 +67,14 @@ public class scr_player : MonoBehaviour
     }
     public Mode mode = Mode.Walking;
 
+
+    public enum State
+    {
+        Default, Transition
+    }
+
+    public State state = State.Default;
+
     [SerializeField] float walkSpeed = 1f;
 
     //Dashing
@@ -63,6 +83,7 @@ public class scr_player : MonoBehaviour
     bool canDash = false;
         bool dashStarted = false;
     bool turning = false;
+
 
 
 
@@ -82,8 +103,21 @@ public class scr_player : MonoBehaviour
     Animator animator;
     SpriteRenderer sprite;
     [SerializeField] List<RuntimeAnimatorController> animation = new List<RuntimeAnimatorController>();
+    
+    //Transition
+    [SerializeField] public float transitionTime = 1f;
+    private float currentTransitionTime;
+    private int fadeDirection = 1;
 
 
+    [SerializeField] public Image blackScreen; 
+    string oldScene;
+
+    string newScene = "Room_0";
+
+    bool sceneLoaded;
+
+    int entranceId;
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
@@ -101,19 +135,32 @@ public class scr_player : MonoBehaviour
         animator = GetComponent<Animator>();
         sprite = GetComponent<SpriteRenderer>();
 
+
+        //Load scenes
+        SceneManager.LoadScene("Room_0");
+
     }
 
     // Update is called once per frame
     void Update()
     {
-        CameraControls();
+        //CameraControls();
         GatherInputs();
+        switch (state)
+        {
+            case State.Transition: TransitionControl(); break;
+        }
+
         //UpdateAnimation();
     }
 
     void FixedUpdate()
     {
-        Movement();
+        switch (state)
+        {
+            case State.Default: Movement(); break;
+            case State.Transition: TransitionMovement(); break;
+        }
     }
 
     private void CameraControls()
@@ -121,19 +168,26 @@ public class scr_player : MonoBehaviour
 
         Vector3 playerPosition = transform.position;
         Vector3 cameraPosition = cameraObject.transform.position;
+        Vector3 targetPosition = new Vector3(0,0,0);
+        targetPosition = new Vector3 (playerPosition.x, playerPosition.y, cameraPosition.z);
+        switch (mode)
+        {
+            case Mode.Idle:
+            break;
+            case Mode.Walking:
+            case Mode.Sprinting:
+            //targetPosition = playerPosition + new Vector3(playerPosition.x + maxCameraPush * Mathf.Sign(controlMoving.x),playerPosition.y + maxCameraPush * Mathf.Sign(rigidbody.linearVelocityY),0);
+            break;
+        }
 
-        cameraObject.transform.position = new Vector3(
-            playerPosition.x,
-            playerPosition.y,
-            cameraPosition.z
-        );
+        cameraObject.transform.position = Vector3.MoveTowards(cameraPosition, targetPosition, cameraSpeed);
 
     }
 
     private void GatherInputs()
     {
         //Left right stuff
-        controlMoving = Move.ReadValue<Vector2>();
+        controlMoving = Move.ReadValue<UnityEngine.Vector2>();
 
         if (Move.WasPressedThisFrame())
         {
@@ -191,7 +245,21 @@ public class scr_player : MonoBehaviour
     private void Movement()
     {
 
-        if (Mathf.Abs(controlMoving.x) < 0.1f)
+        HortizontalMovement();
+        VerticalMovement();
+        
+        //Apply speed
+        rigidbody.linearVelocityX = currentVelocity;
+    }
+
+    private void TransitionMovement()
+    {
+        VerticalMovement();
+    }
+
+    private void HortizontalMovement()
+    {
+                if (Mathf.Abs(controlMoving.x) < 0.1f)
         {
             //currentVelocity = Mathf.Round(Mathf.Lerp(rigidbody.linearVelocityX, 0f, friction * Time.deltaTime) * 100) / 100;
 
@@ -259,8 +327,10 @@ public class scr_player : MonoBehaviour
                 break;
             }
         }
+    }
 
-    
+    private void VerticalMovement()
+    {
         if (jump)
         {
             rigidbody.linearVelocityY = jumpAmount;
@@ -284,9 +354,6 @@ public class scr_player : MonoBehaviour
         {
             rigidbody.linearVelocityY += Physics2D.gravity.y * (fallShortMult - 1) * Time.fixedDeltaTime;
         }
-        
-        //Apply speed
-        rigidbody.linearVelocityX = currentVelocity;
     }
 
     bool IsGrounded() {
@@ -339,5 +406,83 @@ public class scr_player : MonoBehaviour
         }
 
     }
+
+    public void BeginTransition(string newScene, int entranceId)
+    {
+        oldScene = this.newScene;
+        this.newScene = newScene;
+
+        this.entranceId = entranceId;
+
+        state = State.Transition;
+        currentTransitionTime = 0;
+        fadeDirection = 1;
+        
+
+        StartCoroutine(LoadNewScene());
+
+    }
+
+    //Darken the screen, load the next scene, then lighten it
+    private void TransitionControl()
+    {
+        currentTransitionTime = Mathf.Clamp(currentTransitionTime + (fadeDirection * Time.deltaTime), 0, 1);
+        blackScreen.color = new Color (0, 0, 0, Mathf.Lerp(0, 1, currentTransitionTime/transitionTime));
+
+        //If the screen has just gone black, perform the transition
+        if (currentTransitionTime == 1 && sceneLoaded)
+        {
+            //Begin fading back in
+            fadeDirection = -1;
+            
+        }
+        //If we've faded back in, return control to the player
+        else if (currentTransitionTime == 0)
+        {
+            state = State.Default;
+        }
+    }
+
+    IEnumerator LoadNewScene()
+    {
+
+        sceneLoaded = false;
+        
+        AsyncOperation asyncLoad = SceneManager.LoadSceneAsync(newScene);
+        
+        //Do some other stuff now the new scene is loaded
+        asyncLoad.allowSceneActivation = false;
+
+        
+        // Wait until the screen has faded to black
+        while (currentTransitionTime < 1f)
+        {
+            yield return null;
+        }
+        
+
+        asyncLoad.allowSceneActivation = true;
+
+
+        while ((!asyncLoad.isDone))
+        {
+            yield return null;
+        }
+
+        //Move the player character in the new scene
+        scr_door[] doors = FindObjectsByType<scr_door>();
+
+        foreach (scr_door door in doors)
+        {
+            if (door.entranceId == entranceId)
+            {
+                transform.position = door.transform.position;
+                break;
+            }
+        }
+
+        sceneLoaded = true;
+    }
+
 
 }
