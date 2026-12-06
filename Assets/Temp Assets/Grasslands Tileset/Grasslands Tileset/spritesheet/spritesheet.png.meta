@@ -456,7 +456,15 @@ TextureImporter:
       border: {x: 0, y: 0, z: 0, w: 0}
       customData: 
       outline: []
-      physicsShape: []
+      physicsShape:
+      - - {x: 16, y: 16}
+        - {x: 1, y: 16}
+        - {x: -4, y: 15}
+        - {x: -11, y: 0}
+        - {x: -15, y: -9}
+        - {x: -15, y: -15}
+        - {x: -14, y: -16}
+        - {x: 16, y: -16}
       tessellationDetail: 0
       bones: []
       spriteID: 802f4bcd6e930874189c3bbd93e8b9b2
@@ -1802,7 +1810,12 @@ TextureImporter:
       border: {x: 0, y: 0, z: 0, w: 0}
       customData: 
       outline: []
-      physicsShape: []
+      physicsShape:
+      - - {x: 16, y: -7.9837646}
+        - {x: 6.847595, y: -12.325684}
+        - {x: 0.53808594, y: -15.831421}
+        - {x: 1, y: -16}
+        - {x: 16, y: -16}
       tessellationDetail: 0
       bones: []
       spriteID: bf8dc6bd6199a5042b57173f0df078a4
@@ -1824,7 +1837,18 @@ TextureImporter:
       border: {x: 0, y: 0, z: 0, w: 0}
       customData: 
       outline: []
-      physicsShape: []
+      physicsShape:
+      - - {x: 16, y: 7}
+        - {x: 12.831421, y: 5.4295044}
+        - {x: 6.461914, y: 3.2285156}
+        - {x: -9.260925, y: -4.9561768}
+        - {x: -16, y: -8.494263}
+        - {x: -16, y: -16}
+        - {x: 16, y: -16}
+      - - {x: 6.3287354, y: 2.9494019}
+        - {x: 8.730652, y: 2.9494019}
+        - {x: 11.040222, y: 2.7646484}
+        - {x: 10.578247, y: -0.46875}
       tessellationDetail: 0
       bones: []
       spriteID: a675a849cb5fa744ca84dc76093035ec
@@ -1846,7 +1870,12 @@ TextureImporter:
       border: {x: 0, y: 0, z: 0, w: 0}
       customData: 
       outline: []
-      physicsShape: []
+      physicsShape:
+      - - {x: 16, y: 16}
+        - {x: -5.5980835, y: 13.505737}
+        - {x: -16, y: 7.859009}
+        - {x: -16, y: -16}
+        - {x: 16, y: -16}
       tessellationDetail: 0
       bones: []
       spriteID: f2124bec2846de142b2f9d3c2195abaf

@@ -12,6 +12,8 @@ using UnityEngine.UI;
 using Scene = UnityEngine.SceneManagement.Scene;
 using Vector3 = UnityEngine.Vector3;
 using Vector2 = UnityEngine.Vector2;
+using Unity.Cinemachine;
+using Unity.Collections;
 
 
 [RequireComponent(typeof(Rigidbody2D))]
@@ -23,9 +25,12 @@ public class scr_player : MonoBehaviour
     private InputAction Move;
     private InputAction Jump;
     private InputAction Interact;
+    private InputAction Crouch;
 
     //Refs to other objects
     public GameObject cameraObject;
+    public GameObject cinemachineCamera;
+    private CinemachineConfiner2D cinemachineConfiner;
 
     //Components
     public Rigidbody2D rigidbody;
@@ -42,6 +47,8 @@ public class scr_player : MonoBehaviour
     [SerializeField] float minAcceleration = 1f;
     [SerializeField] float maxAcceleration = 3f;
     [SerializeField] float walkAcceleration = 10f;
+
+
 
     [SerializeField] float maxSpeed = 6f;
     [SerializeField] float baseSprintSpeed = 4f;
@@ -63,7 +70,7 @@ public class scr_player : MonoBehaviour
     //Jogging is the same as sprinting, except you go a bit faster
     public enum Mode
     {
-        Idle, Walking, Sprinting
+        Idle, Crouching, Crawling, Walking, Sprinting
     }
     public Mode mode = Mode.Walking;
 
@@ -76,6 +83,8 @@ public class scr_player : MonoBehaviour
     public State state = State.Default;
 
     [SerializeField] float walkSpeed = 1f;
+    [SerializeField] float crawlSpeed = 1f;
+
 
     //Dashing
     [SerializeField] float dashWindow; //Time in seconds the player has after pressing down on a key to press it again and repeat the process
@@ -94,7 +103,7 @@ public class scr_player : MonoBehaviour
     bool jumpHeld = false;
     [SerializeField] private float fallLongMult = 0.85f;
     [SerializeField] private float fallShortMult = 1.55f;
-    public LayerMask groundLayer;
+    [SerializeField] public LayerMask groundLayer;
 
 
     //Inputs
@@ -117,7 +126,18 @@ public class scr_player : MonoBehaviour
 
     bool sceneLoaded;
 
-    int entranceId;
+    int entranceId = -1;
+
+    //Special abilities
+    [SerializeField] bool chargeJump;
+
+     [SerializeField] float chargeMax = 3;
+     [SerializeField] float timeToMaxJump = 2;
+     float currentChargeTime = 0;
+     float superJumpAmount = 0;
+    
+
+
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
@@ -127,6 +147,7 @@ public class scr_player : MonoBehaviour
         Move = Actions.FindAction("Movement");
         Jump = Actions.FindAction("Jump");
         Interact = Actions.FindAction("Interact");
+        Crouch = Actions.FindAction("Crouch");
 
 
         //Assign components
@@ -135,9 +156,11 @@ public class scr_player : MonoBehaviour
         animator = GetComponent<Animator>();
         sprite = GetComponent<SpriteRenderer>();
 
+        //And those from other places
+        cinemachineConfiner = cinemachineCamera.GetComponent<CinemachineConfiner2D>();
 
         //Load scenes
-        SceneManager.LoadScene("Room_0");
+        StartCoroutine(LoadNewScene());
 
     }
 
@@ -149,6 +172,15 @@ public class scr_player : MonoBehaviour
         switch (state)
         {
             case State.Transition: TransitionControl(); break;
+        }
+
+        if (mode == Mode.Crawling || mode == Mode.Crouching)
+        {
+            transform.localScale = new Vector3(2, 1, 1);
+        }
+        else
+        {
+            transform.localScale = new Vector3(2, 2, 1);
         }
 
         //UpdateAnimation();
@@ -184,23 +216,35 @@ public class scr_player : MonoBehaviour
 
     }
 
-    private void GatherInputs()
+    private void HandleCrouching()
     {
-        //Left right stuff
-        controlMoving = Move.ReadValue<UnityEngine.Vector2>();
+        //Crouching
+        if (Crouch.IsPressed())
+        {
 
+            if (controlMoving.x != 0)
+            {
+                mode = Mode.Crawling;
+            }
+            else
+            {   
+                mode = Mode.Crouching;
+            }
+        }
+        else if (Crouch.WasReleasedThisFrame())
+        {
+            ResetMovementMode();
+        }
+    }
+
+    private void HandleWalkingAndSprinting()
+    {
         if (Move.WasPressedThisFrame())
         {
-            /*timeWalking = 0;
-            if (Math.Abs(controlMoving.x) < 0.1f)
-            {
-                mode = Mode.Walking;
-            }
-            */
             if (mode == Mode.Idle) {mode = Mode.Walking;}
 
-            //Dash
-            if (canDash && (dashKey == controlMoving.x))
+            //Check if we can start dashing
+            if (canDash && (dashKey == controlMoving.x) && (mode == Mode.Walking))
             {
                 //Check we're grounded for a dash
                 if (IsGrounded())
@@ -217,14 +261,16 @@ public class scr_player : MonoBehaviour
                 Invoke(nameof(EndDashWindow), dashWindow);
             }
         }
+    }
 
-
+    private void HandleJumping()
+    {
         //Jump stuff
         if (Jump.WasPressedThisFrame()) {
             bool grounded = IsGrounded();
             jump = grounded && Jump.WasPressedThisFrame();
             jumpHeld = true;
-        }
+        }  
 
         if (jumpHeld)
         {
@@ -233,7 +279,46 @@ public class scr_player : MonoBehaviour
                 jumpHeld = false;
             }
         }
+    }
 
+
+    private void HandleChargeJump()
+    {
+        if (chargeJump)
+        {
+            if (Crouch.WasPressedThisFrame())
+            {
+                currentChargeTime = 0;
+            }
+            else if (Crouch.IsPressed())
+            {
+                currentChargeTime += Time.deltaTime;
+            }
+             
+            if (jump)
+            {
+                superJumpAmount = Mathf.Lerp(0, chargeMax, currentChargeTime/timeToMaxJump);
+            }
+        }
+    }
+
+
+    private void GatherInputs()
+    {
+        //Left right stuff
+        controlMoving = Move.ReadValue<UnityEngine.Vector2>();
+
+        HandleCrouching();
+        //No need to handle sprinting if we are crawling or crouching
+        if (mode != Mode.Crawling && mode != Mode.Crouching)
+        {
+            HandleWalkingAndSprinting();
+        }
+        HandleJumping();
+
+
+        //Special abilites!
+        HandleChargeJump();
 
     }
 
@@ -245,7 +330,7 @@ public class scr_player : MonoBehaviour
     private void Movement()
     {
 
-        HortizontalMovement();
+        HorizontalMovement();
         VerticalMovement();
         
         //Apply speed
@@ -257,75 +342,180 @@ public class scr_player : MonoBehaviour
         VerticalMovement();
     }
 
-    private void HortizontalMovement()
+    private void ResetMovementMode()
     {
-                if (Mathf.Abs(controlMoving.x) < 0.1f)
+        float spd = Mathf.Abs(currentVelocity);
+
+        if (Mathf.Abs(currentVelocity) < 0.05f)
         {
-            //currentVelocity = Mathf.Round(Mathf.Lerp(rigidbody.linearVelocityX, 0f, friction * Time.deltaTime) * 100) / 100;
-
-            if (Mathf.Abs(currentVelocity) > 0)
-            {
-                //Friction equal to
-                float frictionTemp;
-                frictionTemp = Mathf.Lerp(minFriction, maxFriction * 3, Math.Abs(currentVelocity)/maxSpeed);
-
-                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, 0f, frictionTemp * Time.fixedDeltaTime);
-
-                // Stop tiny residual velocities
-                if (Mathf.Abs(currentVelocity) < 0.05f)
-                {
-                    currentVelocity = 0f;
-                    mode = Mode.Idle;
-                }
-                else if (Mathf.Abs(currentVelocity) < walkSpeed)
-                {
-                    mode = Mode.Walking;
-                }
-            }
-
+            currentVelocity = 0;
+            mode = Mode.Idle;
+        }
+        else if (spd < walkSpeed)
+        {
+            mode = Mode.Walking;
         }
         else
         {
-            //Update how long we've held a key for
-            //timeWalking += Time.fixedDeltaTime;
+            mode = Mode.Sprinting;
+        }
+    }
 
-            switch (mode)
+    private void HorizontalMovement()
+    {
+        if (Mathf.Abs(controlMoving.x) < 0.1f)
+        {
+            HandleHorizontalFriction();
+            return;
+        }
+
+        switch (mode)
+        {
+            case Mode.Walking:
+                HandleWalking();
+                break;
+
+            case Mode.Crawling:
+                HandleCrawling();
+                break;
+
+            case Mode.Sprinting:
+                HandleSprinting();
+                break;
+        }
+    }
+
+    // --------------------
+    // FRICTION
+    // --------------------
+
+    private void HandleHorizontalFriction()
+    {
+        if (Mathf.Abs(currentVelocity) <= 0f)
+            return;
+
+        float friction = Mathf.Lerp(
+            minFriction,
+            maxFriction * 3,
+            Mathf.Abs(currentVelocity) / maxSpeed
+        );
+
+        currentVelocity = Mathf.MoveTowards(
+            rigidbody.linearVelocityX,
+            0f,
+            friction * Time.fixedDeltaTime
+        );
+
+        ResetMovementMode();
+    }
+
+    // --------------------
+    // WALKING
+    // --------------------
+
+    private void HandleWalking()
+    {
+        if (Mathf.Abs(currentVelocity) > walkSpeed)
+        {
+            currentVelocity = Mathf.MoveTowards(
+                rigidbody.linearVelocityX,
+                Mathf.Sign(controlMoving.x) * walkSpeed,
+                walkAcceleration * Time.fixedDeltaTime
+            );
+        }
+        else
+        {
+            currentVelocity = walkSpeed * Mathf.Sign(controlMoving.x);
+        }
+
+    }
+
+    // --------------------
+    // CRAWLING
+    // --------------------
+
+    private void HandleCrawling()
+    {
+        //Reduce the acceleration down if so, so we don't just stop
+        if (Mathf.Abs(currentVelocity) > crawlSpeed)
+        {
+            currentVelocity = Mathf.MoveTowards(
+                rigidbody.linearVelocityX,
+                Mathf.Sign(controlMoving.x) * crawlSpeed,
+                walkAcceleration * Time.fixedDeltaTime
+            );
+        }
+        else
+        {
+            currentVelocity = crawlSpeed * Mathf.Sign(controlMoving.x);
+        }
+
+
+    }
+
+    // --------------------
+    // SPRINTING
+    // --------------------
+
+    private void HandleSprinting()
+    {
+        HandleSprintStart();
+
+        float acceleration = CalculateSprintAcceleration();
+
+        HandleSprintTurning(ref acceleration);
+
+        HandleOverSpeed(ref acceleration);
+
+        currentVelocity = Mathf.MoveTowards(
+            rigidbody.linearVelocityX,
+            Mathf.Sign(controlMoving.x) * maxSpeed,
+            acceleration * Time.fixedDeltaTime
+        );
+    }
+
+    private void HandleSprintStart()
+    {
+        if (!dashStarted)
+            return;
+
+        rigidbody.linearVelocityX = Mathf.Sign(controlMoving.x) * baseSprintSpeed;
+        dashStarted = false;
+    }
+
+    private float CalculateSprintAcceleration()
+    {
+        return Mathf.Lerp(
+            maxAcceleration,
+            minAcceleration,
+            Mathf.Abs(currentVelocity) / maxSpeed
+        );
+    }
+
+    private void HandleSprintTurning(ref float acceleration)
+    {
+        if (Mathf.Sign(currentVelocity) != Mathf.Sign(controlMoving.x))
+        {
+            acceleration *= turningModifier;
+            turning = true;
+        }
+        else
+        {
+            if (turning)
             {
-                case Mode.Walking:
-                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, Math.Sign(controlMoving.x) * walkSpeed, walkAcceleration * Time.fixedDeltaTime);
-                break;
-                case Mode.Sprinting:
-                if (dashStarted) {rigidbody.linearVelocityX = Math.Sign(controlMoving.x) * baseSprintSpeed; dashStarted = false;}
-
-                //Set up acceleration
-                float accelerationTemp;
-                accelerationTemp = Mathf.Lerp(maxAcceleration, minAcceleration, Math.Abs(currentVelocity)/maxSpeed);
-
-                //If turning around, make acceleration higher
-                if (Mathf.Sign(currentVelocity) != Mathf.Sign(controlMoving.x))
-                {
-                    accelerationTemp *= turningModifier; 
-                    turning = true;  
-                }
-                else
-                {
-                    if (turning)
-                    {
-                        rigidbody.linearVelocityX = baseSprintSpeed * controlMoving.x;    
-                    }
-
-                    turning = false;       
-                }
-
-                //If character is above maxspeed and not in the air, make acceleration much higher to move them back towards the maxSpeed
-                if ((Math.Abs(currentVelocity) > maxSpeed) && (rigidbody.linearVelocityY == 0))
-                    {
-                        accelerationTemp *= overMaxSpeedModifier;
-                    }
-
-                currentVelocity = Mathf.MoveTowards(rigidbody.linearVelocityX, Math.Sign(controlMoving.x) * maxSpeed, accelerationTemp * Time.fixedDeltaTime);
-                break;
+                rigidbody.linearVelocityX = baseSprintSpeed * controlMoving.x;
             }
+
+            turning = false;
+        }
+    }
+
+    private void HandleOverSpeed(ref float acceleration)
+    {
+        if (Mathf.Abs(currentVelocity) > maxSpeed &&
+            rigidbody.linearVelocityY == 0)
+        {
+            acceleration *= overMaxSpeedModifier;
         }
     }
 
@@ -334,6 +524,7 @@ public class scr_player : MonoBehaviour
         if (jump)
         {
             rigidbody.linearVelocityY = jumpAmount;
+            if (superJumpAmount > 1) {rigidbody.linearVelocityY *= superJumpAmount; superJumpAmount = 0;}
             jump = false;
 
             //Add some speed too if we are sprinting 
@@ -344,22 +535,42 @@ public class scr_player : MonoBehaviour
             }
         }
 
+
+        float fallMult = fallShortMult;
+
         // Jumping High...
         if (jumpHeld && rigidbody.linearVelocityY > 0)
         {
-            rigidbody.linearVelocityY += Physics2D.gravity.y * (fallLongMult - 1) * Time.fixedDeltaTime;
+            fallMult = fallLongMult;
         }
         // Jumping Low...
         else if (!jumpHeld && rigidbody.linearVelocityY > 0)
         {
-            rigidbody.linearVelocityY += Physics2D.gravity.y * (fallShortMult - 1) * Time.fixedDeltaTime;
+            fallMult = fallShortMult;
         }
+
+        if (mode == Mode.Crawling || mode == Mode.Crouching)
+        {
+            fallMult = fallShortMult * 2;
+        }
+
+        rigidbody.linearVelocityY += Physics2D.gravity.y * (fallMult - 1) * Time.fixedDeltaTime;
     }
 
     bool IsGrounded() {
-        float halfColliderTransform = collider.size.x/2;
-        return Physics2D.Raycast(transform.position + new Vector3(halfColliderTransform,0), Vector2.down, distanceFromGround, groundLayer) || 
-        Physics2D.Raycast(transform.position - new Vector3(halfColliderTransform, 0), Vector2.down, distanceFromGround, groundLayer);
+        Bounds bounds = collider.bounds;
+
+        Vector2 left = new Vector2(bounds.min.x, bounds.min.y);
+        Vector2 right = new Vector2(bounds.max.x, bounds.min.y);
+        if (DEBUG )
+        {
+            Debug.DrawRay(left, Vector2.down * distanceFromGround, Color.red);
+            Debug.DrawRay(right, Vector2.down * distanceFromGround, Color.blue);
+        }
+
+
+        return Physics2D.Raycast(left, Vector2.down, distanceFromGround, groundLayer) || 
+        Physics2D.Raycast(right, Vector2.down, distanceFromGround, groundLayer);
     }
 
     //This whole function is very inefficent, possibly change with time
@@ -450,15 +661,21 @@ public class scr_player : MonoBehaviour
         
         AsyncOperation asyncLoad = SceneManager.LoadSceneAsync(newScene);
         
-        //Do some other stuff now the new scene is loaded
-        asyncLoad.allowSceneActivation = false;
+
 
         
         // Wait until the screen has faded to black
-        while (currentTransitionTime < 1f)
+        if (state == State.Transition)
         {
-            yield return null;
+            //Do some other stuff now the new scene is loaded
+            asyncLoad.allowSceneActivation = false;
+
+            while (currentTransitionTime < 1f)
+            {
+                yield return null;
+            }
         }
+
         
 
         asyncLoad.allowSceneActivation = true;
@@ -469,20 +686,38 @@ public class scr_player : MonoBehaviour
             yield return null;
         }
 
-        //Move the player character in the new scene
-        scr_door[] doors = FindObjectsByType<scr_door>();
-
-        foreach (scr_door door in doors)
-        {
-            if (door.entranceId == entranceId)
-            {
-                transform.position = door.transform.position;
-                break;
-            }
-        }
+        SetUpNewScene();
 
         sceneLoaded = true;
     }
 
+    private void SetUpNewScene() 
+    {
+        //Move the player character in the new scene
+        if (entranceId != -1)
+        {
+            scr_door[] doors = FindObjectsByType<scr_door>();
+
+            foreach (scr_door door in doors)
+            {
+                if (door.entranceId == entranceId)
+                {
+                    transform.position = door.transform.position;
+                    break;
+                }
+            }
+        }
+
+
+        SetNewCameraBounds();
+
+    }
+
+    private void SetNewCameraBounds()
+    {
+        //Get the level and set the camera up for it
+        PolygonCollider2D boundingBox = FindAnyObjectByType<PolygonCollider2D>();
+        cinemachineConfiner.BoundingShape2D = boundingBox;
+    }
 
 }
