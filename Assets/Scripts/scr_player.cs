@@ -26,6 +26,8 @@ public class scr_player : MonoBehaviour
     private InputAction Jump;
     private InputAction Interact;
     private InputAction Crouch;
+        private InputAction Sprint;
+
 
     //Refs to other objects
     public GameObject cameraObject;
@@ -92,7 +94,7 @@ public class scr_player : MonoBehaviour
     bool canDash = false;
         bool dashStarted = false;
     bool turning = false;
-
+    
 
 
 
@@ -131,11 +133,39 @@ public class scr_player : MonoBehaviour
     //Special abilities
     [SerializeField] bool chargeJump;
 
-     [SerializeField] float chargeMax = 3;
-     [SerializeField] float timeToMaxJump = 2;
+     [SerializeField] float superJumpAmount = 3;
+     [SerializeField] float timeToChargeJump = 2;
      float currentChargeTime = 0;
-     float superJumpAmount = 0;
-    
+     bool superJumpCharged = false;
+    [SerializeField] float chargeJumpFlashInterval = 1;
+    Coroutine chargeJumpFlash;
+
+
+    //Post bag
+    [SerializeField] GameObject postbag;
+    Rigidbody2D postbagBody;
+
+        [SerializeField] float postbagMovementForce;
+
+    [SerializeField] private Vector2 attachmentOffset = new Vector2(-0.3f, 0.2f);
+
+    [SerializeField] private float springStrength = 15f;
+    [SerializeField] private float damping = 3f;
+
+    //particles
+    [SerializeField] private GameObject particles;
+    [SerializeField] private ParticleSystem dirt;
+    [SerializeField] private ParticleSystem turnDirt;
+    [SerializeField] private ParticleSystem landDirt;
+
+    Vector2 particlesBasePos;
+
+    bool isGrounded;
+    bool justLanded;
+
+    float baseXScale;
+    float baseYScale;
+
 
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
@@ -148,7 +178,7 @@ public class scr_player : MonoBehaviour
         Jump = Actions.FindAction("Jump");
         Interact = Actions.FindAction("Interact");
         Crouch = Actions.FindAction("Crouch");
-
+        Sprint = Actions.FindAction("Sprint");
 
         //Assign components
         rigidbody = GetComponent<Rigidbody2D>();
@@ -158,6 +188,13 @@ public class scr_player : MonoBehaviour
 
         //And those from other places
         cinemachineConfiner = cinemachineCamera.GetComponent<CinemachineConfiner2D>();
+        postbagBody = postbag.GetComponent<Rigidbody2D>();
+
+        //Set some variables
+        attachmentOffset = postbag.transform.position - transform.position;
+        baseXScale = transform.localScale.x;
+        baseYScale = transform.localScale.y;
+        particlesBasePos = particles.transform.localPosition;
 
         //Load scenes
         StartCoroutine(LoadNewScene());
@@ -168,22 +205,76 @@ public class scr_player : MonoBehaviour
     void Update()
     {
         //CameraControls();
+        //Get some useful stuff for the frame
+        bool oldGrounded = isGrounded;
+        isGrounded = IsGrounded();
+        justLanded = (oldGrounded == false) && (isGrounded == true);
+
         GatherInputs();
         switch (state)
         {
             case State.Transition: TransitionControl(); break;
         }
 
+        VisualElements();
+
+        //UpdateAnimation();
+    }
+
+    void VisualElements()
+    {
+        float XScale = transform.localScale.x;
+        float YScale = baseYScale;
+
+        //Sprite effects
+        if (controlMoving.x != 0)
+        {
+            if (controlMoving.x > 0)
+            {
+                XScale = baseXScale;
+            }
+            else if (controlMoving.x < 0)
+            {
+                XScale = -baseXScale;
+            }
+        }
+
+
         if (mode == Mode.Crawling || mode == Mode.Crouching)
         {
-            transform.localScale = new Vector3(2, 1, 1);
+            YScale /= 2;
+        }
+
+        transform.localScale = new Vector2(XScale, YScale);
+        particles.transform.localScale = new Vector2(1, 1);
+
+        
+
+
+        //Particles
+            if (isGrounded && (mode == Mode.Sprinting))
+            {
+                dirt.Play();
+            }
+            else if (dirt.isPlaying)
+            {
+                dirt.Stop();
+            } 
+        
+        if ((justLanded) && (!landDirt.isPlaying))
+        {
+            landDirt.Play();
+        }
+
+        if (turning)
+        {
+            turnDirt.Play();
         }
         else
         {
-            transform.localScale = new Vector3(2, 2, 1);
+            turnDirt.Stop();
         }
 
-        //UpdateAnimation();
     }
 
     void FixedUpdate()
@@ -243,32 +334,43 @@ public class scr_player : MonoBehaviour
         {
             if (mode == Mode.Idle) {mode = Mode.Walking;}
 
-            //Check if we can start dashing
             if (canDash && (dashKey == controlMoving.x) && (mode == Mode.Walking))
             {
                 //Check we're grounded for a dash
-                if (IsGrounded())
+                if (isGrounded)
                 {
-                    canDash = false;
-                    dashStarted = true;
-                    mode = Mode.Sprinting;
+                    StartDash();
                 }
             }
-            else
+            else 
             {
                 canDash = true;
                 dashKey = controlMoving.x;
                 Invoke(nameof(EndDashWindow), dashWindow);
             }
         }
+
+        //Else
+        /*
+        if (Move.IsPressed() && Sprint.IsPressed()) 
+        {
+            mode = Mode.Sprinting;
+        }
+        */
+    }
+
+    private void StartDash()
+    {
+                            canDash = false;
+                    dashStarted = true;
+                    mode = Mode.Sprinting;
     }
 
     private void HandleJumping()
     {
         //Jump stuff
         if (Jump.WasPressedThisFrame()) {
-            bool grounded = IsGrounded();
-            jump = grounded && Jump.WasPressedThisFrame();
+            jump = isGrounded && Jump.WasPressedThisFrame();
             jumpHeld = true;
         }  
 
@@ -289,19 +391,48 @@ public class scr_player : MonoBehaviour
             if (Crouch.WasPressedThisFrame())
             {
                 currentChargeTime = 0;
+                superJumpCharged = false;
+                EndCoroutine(0);
             }
             else if (Crouch.IsPressed())
             {
-                currentChargeTime += Time.deltaTime;
-            }
-             
-            if (jump)
-            {
-                superJumpAmount = Mathf.Lerp(0, chargeMax, currentChargeTime/timeToMaxJump);
+                if (!superJumpCharged)
+                {
+                    if (currentChargeTime > timeToChargeJump)
+                    {
+                        currentChargeTime = timeToChargeJump;
+                        superJumpCharged = true;
+
+                        //Start coroutine
+                        BeginCoroutine(0);
+                    }
+                    else
+                    {
+                        currentChargeTime += Time.deltaTime;
+                    }
+                }
+
             }
         }
     }
 
+    private void BeginCoroutine(int id)
+    {      
+        switch (id)
+        {
+            case 0: chargeJumpFlash ??= StartCoroutine(FlashSprite());break;
+        }
+
+
+    }
+
+    private void EndCoroutine(int id)
+    {
+        switch (id)
+        {
+            case 0: if (chargeJumpFlash != null ) {StopCoroutine(chargeJumpFlash); chargeJumpFlash = null; sprite.enabled = true;}break;
+        }
+    }
 
     private void GatherInputs()
     {
@@ -366,23 +497,39 @@ public class scr_player : MonoBehaviour
         if (Mathf.Abs(controlMoving.x) < 0.1f)
         {
             HandleHorizontalFriction();
-            return;
         }
-
-        switch (mode)
+        else
         {
-            case Mode.Walking:
-                HandleWalking();
-                break;
+        switch (mode)
+            {
+                case Mode.Walking:
+                    HandleWalking();
+                    break;
 
-            case Mode.Crawling:
-                HandleCrawling();
-                break;
+                case Mode.Crawling:
+                    HandleCrawling();
+                    break;
 
-            case Mode.Sprinting:
-                HandleSprinting();
-                break;
+                case Mode.Sprinting:
+                    HandleSprinting();
+                    break;
+            }
         }
+        PostbagPhysics();
+    }
+
+    private void PostbagPhysics()
+    {
+        //postbagBody.AddForce(rigidbody.linearVelocity * -1 * postbagMovementForce);
+        Vector2 targetPosition = rigidbody.position + (new Vector2 (attachmentOffset.x, attachmentOffset.y));
+
+        Vector2 displacement = targetPosition - postbagBody.position;
+
+        Vector2 relativeVelocity = rigidbody.linearVelocity - postbagBody.linearVelocity;
+
+        Vector2 force = displacement * springStrength + relativeVelocity * damping;
+
+        postbagBody.AddForce(force);
     }
 
     // --------------------
@@ -523,16 +670,11 @@ public class scr_player : MonoBehaviour
     {
         if (jump)
         {
-            rigidbody.linearVelocityY = jumpAmount;
-            if (superJumpAmount > 1) {rigidbody.linearVelocityY *= superJumpAmount; superJumpAmount = 0;}
+            if (superJumpCharged) {rigidbody.linearVelocityY = superJumpAmount; superJumpCharged = false; EndCoroutine(0);} else {rigidbody.linearVelocityY = jumpAmount;}
             jump = false;
 
             //Add some speed too if we are sprinting 
-            if (mode == Mode.Sprinting)
-            {
-                currentVelocity *= jumpForce;
-
-            }
+            if (mode == Mode.Sprinting) {currentVelocity *= jumpForce;}
         }
 
 
@@ -572,52 +714,6 @@ public class scr_player : MonoBehaviour
         return Physics2D.Raycast(left, Vector2.down, distanceFromGround, groundLayer) || 
         Physics2D.Raycast(right, Vector2.down, distanceFromGround, groundLayer);
     }
-
-    //This whole function is very inefficent, possibly change with time
-    private void UpdateAnimation()
-    {
-        //Running and all
-        if (controlMoving.x > 0.1f)
-        {
-            sprite.flipX = true;
-        }
-        else if (controlMoving.x < 0.1f)
-        {
-            sprite.flipX = true;
-        }
-
-        if (Math.Abs(currentVelocity) > 0)
-        {
-            switch (mode)
-            {
-                case Mode.Walking:
-                    animator.runtimeAnimatorController = animation[1];
-
-                break;
-                case Mode.Sprinting:
-                    animator.runtimeAnimatorController = animation[2];
-                break;
-            }
-        }
-        else
-        {
-            animator.runtimeAnimatorController = animation[0];
-        }
-
-        if (Math.Abs(rigidbody.linearVelocityY) > 0)
-        {
-            if (rigidbody.linearVelocityY > 0)
-            {
-                animator.runtimeAnimatorController = animation[3];
-            }
-            else
-            {
-                animator.runtimeAnimatorController = animation[4];
-            }
-        }
-
-    }
-
     public void BeginTransition(string newScene, int entranceId)
     {
         oldScene = this.newScene;
@@ -718,6 +814,15 @@ public class scr_player : MonoBehaviour
         //Get the level and set the camera up for it
         PolygonCollider2D boundingBox = FindAnyObjectByType<PolygonCollider2D>();
         cinemachineConfiner.BoundingShape2D = boundingBox;
+    }
+
+        private IEnumerator FlashSprite()
+    {
+        while (true)
+        {
+            sprite.enabled = !sprite.enabled;
+            yield return new WaitForSeconds(chargeJumpFlashInterval);
+        }
     }
 
 }
